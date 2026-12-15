@@ -1,0 +1,5 @@
+---
+- name: Reload nginx
+  ansible.builtin.command: /usr/sbin/nginx -s reload
+  changed_when: true
+  when: not nginx_supervisor.changed and not nginx_started.changed

@@ -1,0 +1,28 @@
+---
+- name: Copy the Spring Boot distribution
+  ansible.builtin.copy:
+    src: spring-guide-demo.tar.gz
+    dest: /var/cache/spring-guide-demo.tar.gz
+    mode: "0644"
+
+- name: Copy the deployment script
+  ansible.builtin.copy:
+    src: deploy.sh
+    dest: /usr/local/sbin/deploy-spring-guide
+    mode: "0755"
+
+- name: Install, configure and start Spring Boot
+  ansible.builtin.command:
+    argv:
+      - /usr/local/sbin/deploy-spring-guide
+      - /var/cache/spring-guide-demo.tar.gz
+  register: app_deploy
+  changed_when: "'changed=true' in app_deploy.stdout_lines"
+
+- name: Wait for Spring Boot health
+  ansible.builtin.command: /opt/spring-guide/current/tools/healthcheck.sh
+  register: app_health
+  until: app_health.rc == 0
+  retries: 30
+  delay: 2
+  changed_when: false

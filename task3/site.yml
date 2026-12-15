@@ -1,0 +1,10 @@
+---
+- name: Deploy Spring Boot
+  hosts: application
+  roles:
+    - app
+
+- name: Install and configure the reverse proxy
+  hosts: reverse_proxy
+  roles:
+    - nginx
