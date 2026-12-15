@@ -1,0 +1,9 @@
+name: spring-guide-demo
+
+services:
+  app:
+    build: .
+    image: spring-guide-demo:1.0.0
+    pull_policy: build
+    ports:
+      - "127.0.0.1:${DEMO_PORT:-8080}:8080"
