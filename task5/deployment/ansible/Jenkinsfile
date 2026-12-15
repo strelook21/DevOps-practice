@@ -1,0 +1,98 @@
+pipeline {
+    agent { label 'linux-deploy' }
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+        disableRestartFromStage()
+    }
+
+    parameters {
+        string(name: 'ARTIFACT_PATH', defaultValue: '', trim: true, description: 'Путь JAR внутри репозитория Nexus')
+        string(name: 'ARTIFACT_SHA256', defaultValue: '', trim: true, description: 'SHA-256 JAR из журнала сборки')
+    }
+
+    environment {
+        NEXUS_REPOSITORY = 'spring-health-builds'
+        NEXUS_CREDENTIALS_ID = 'nexus_cred'
+        ANSIBLE_DIR = 'ansible'
+        ANSIBLE_LIMIT = 'application'
+    }
+
+    stages {
+        stage('Download from Nexus') {
+            steps {
+                script {
+                    if (!(params.ARTIFACT_PATH ==~ 'spring-health/[0-9a-f]{40}/[0-9]+/application[.]jar')) {
+                        error('ARTIFACT_PATH must identify a published spring-health build')
+                    }
+                    if (!(params.ARTIFACT_SHA256 ==~ '[0-9a-f]{64}')) {
+                        error('ARTIFACT_SHA256 must be a lowercase SHA-256 from the build log')
+                    }
+                }
+                deleteDir()
+                withCredentials([usernameColonPassword(
+                    credentialsId: env.NEXUS_CREDENTIALS_ID, variable: 'NEXUS_AUTH'
+                )]) {
+                    sh '''
+                        set +x
+                        set -eu
+                        : "${NEXUS_URL:?Set NEXUS_URL in Jenkins}"
+                        url="${NEXUS_URL%/}/repository/$NEXUS_REPOSITORY/$ARTIFACT_PATH"
+                        mkdir -p .ci-dist
+                        cd .ci-dist
+                        curl --fail --silent --show-error --connect-timeout 10 --max-time 180 \
+                            --retry 2 --user "$NEXUS_AUTH" --output application.jar.part "$url"
+                        printf '%s  application.jar.part\n' "$ARTIFACT_SHA256" | sha256sum -c -
+                        mv application.jar.part application.jar
+                    '''
+                }
+            }
+        }
+
+        stage('Checkout Ansible') {
+            steps {
+                dir('deployment') {
+                    checkout scm
+                }
+            }
+        }
+
+        stage('Prepare distribution') {
+            steps {
+                sh '''
+                    set -eu
+                    ansible_dir="deployment/$ANSIBLE_DIR"
+                    chmod 0644 .ci-dist/application.jar
+                    install -d -m 0755 .ci-dist/tools
+                    install -m 0755 "$ansible_dir/scripts/healthcheck.sh" .ci-dist/tools/healthcheck.sh
+                    # The role uses the archive hash to identify an installed release.
+                    tar --format=ustar --mtime=@0 --owner=0 --group=0 --numeric-owner \
+                        -czf "$ansible_dir/roles/app/files/spring-guide-demo.tar.gz" \
+                        -C .ci-dist application.jar tools
+                '''
+            }
+        }
+
+        stage('Run Ansible') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(credentialsId: 'ansible_ssh', keyFileVariable: 'ANSIBLE_SSH_KEY'),
+                    file(credentialsId: 'ansible_known_hosts', variable: 'ANSIBLE_KNOWN_HOSTS')
+                ]) {
+                    dir("deployment/${env.ANSIBLE_DIR}") {
+                        sh '''
+                            set +x
+                            set -eu
+                            ANSIBLE_SSH_ARGS=$(printf "%s 'UserKnownHostsFile=\\\"%s\\\"' %s" \
+                                '-o' "$ANSIBLE_KNOWN_HOSTS" '-o StrictHostKeyChecking=yes -o BatchMode=yes')
+                            export ANSIBLE_SSH_ARGS
+                            ansible-playbook -i inventory.ini --limit "$ANSIBLE_LIMIT" \
+                                --private-key "$ANSIBLE_SSH_KEY" site.yml
+                        '''
+                    }
+                }
+            }
+        }
+    }
+}
